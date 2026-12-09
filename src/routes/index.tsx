@@ -9,6 +9,7 @@ import { SaveToJobModal } from "~/components/SaveToJobModal";
 import { SettingsPanel } from "~/components/SettingsPanel";
 const SecurityAudit = lazy(() => import("~/components/SecurityAudit").then(module => ({ default: module.SecurityAudit })));
 import { ContactModal, type ContactInfo } from "~/components/ContactModal";
+import { GapReport } from "~/components/GapReport";
 import { buildPartNumber, buildPartialPartNumber, findCrossReferences, isComplete, getActiveFields, getFieldCounts, getFieldLabel, getFieldPlaceholder } from "~/utils/part-builder";
 import { decodePartNumber, tryPartialDecode, generateSuggestions, type DecodeResult, type Suggestion } from "~/utils/part-decoder";
 import { translateDecoded } from "~/utils/uus";
@@ -42,7 +43,7 @@ const loadAllData = createServerFn({ method: "GET" }).handler(async (): Promise<
     "handings.json", "backsets.json", "cross-references.json",
     "manufacturers.json", "part-formats.json", "key-blanks.json", "ilco-directory.json",
     "uus-attributes.json", "uus-dictionary.json", "uus-synonyms.json", "constraint-table.json",
-    "brand-families.json",
+    "brand-families.json", "gap-reports.json",
   ]);
   // Load all JSON files that aren't non-manufacturer files
   // Each manufacturer file contains a ManufacturerData object with a `manufacturer` field
@@ -1420,6 +1421,7 @@ function Home() {
                       ))}
                     </div>
                   </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
                   <button
                     onClick={() => {
                       setSelection((prev) => ({
@@ -1455,6 +1457,15 @@ function Home() {
                     }}>
                     Select
                   </button>
+                  <GapReport
+                    compact
+                    source="find"
+                    brandId={result.manufacturerId}
+                    brandName={result.manufacturerName}
+                    series={result.series}
+                    seriesName={result.productName}
+                  />
+                  </div>
                 </div>
               );
             })}
@@ -1871,6 +1882,18 @@ function Home() {
               displayKey="name"
               showCode={false}
             />
+
+            {/* Report a problem — files a timestamped gap report for this series */}
+            {selection.series && (
+              <GapReport
+                source="build"
+                brandId={selection.manufacturerId}
+                brandName={selection.manufacturerName ?? currentManufacturer?.manufacturer ?? null}
+                series={selection.series.series}
+                seriesName={selection.series.name}
+                partNumber={partNumber ?? null}
+              />
+            )}
 
             {/* Dynamic option fields — only appear once series is selected */}
             {selection.series && activeFields.map((key) => {
