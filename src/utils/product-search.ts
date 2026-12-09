@@ -22,6 +22,9 @@ export interface SearchFilters {
   synonyms?: UusSynonymsFile | null;
   /** true → brand-anchored progressive search (every token filters, AND; anchored brands rank first) */
   semantic?: boolean;
+  /** parent-brand map (brand-families.json): normalized parent name/alias → member brand ids. A query
+   *  naming a parent brand ("Accentra") anchors the parent AND every brand it owns. */
+  familyBrands?: Record<string, string[]>;
 }
 
 export interface SearchResult {
@@ -210,7 +213,12 @@ interface SemanticQuery {
 
 /** Parse a query into brand anchors + attribute constraints + leftover text tokens. Words consumed by a
  *  brand name or a synonym phrase are NOT also applied as text filters (no double counting). */
-function parseSemanticQuery(query: string, synonyms: UusSynonymsFile | null, index: IndexedProduct[]): SemanticQuery {
+function parseSemanticQuery(
+  query: string,
+  synonyms: UusSynonymsFile | null,
+  index: IndexedProduct[],
+  familyBrands?: Record<string, string[]>,
+): SemanticQuery {
   const q = normalize(query);
   const words = q.split(" ").filter(Boolean);
   const consumed: boolean[] = words.map(() => false);
@@ -221,6 +229,25 @@ function parseSemanticQuery(query: string, synonyms: UusSynonymsFile | null, ind
   const brandConsumed: boolean[] = words.map(() => false);
   const brandIds = new Set<string>();
   if (words.length > 0) {
+    // 0) parent brands first (brand-families.json): "accentra" must anchor Accentra AND the brands it
+    //    owns (arrow, adams-rite, trimco). Runs before manufacturer-name matching, which would otherwise
+    //    consume the word and anchor only the 2-series Accentra stub.
+    if (familyBrands) {
+      const families = Object.keys(familyBrands)
+        .map((name) => ({ norm: normalize(name), ids: familyBrands[name] }))
+        .filter((f) => f.norm)
+        .sort((a, b) => b.norm.split(" ").length - a.norm.split(" ").length || a.norm.localeCompare(b.norm));
+      for (const fam of families) {
+        const fw = fam.norm.split(" ");
+        for (let i = 0; i + fw.length <= words.length; i++) {
+          if (fw.some((_, j) => consumed[i + j])) continue;
+          if (words.slice(i, i + fw.length).join(" ") !== fam.norm) continue;
+          fw.forEach((_, j) => { consumed[i + j] = true; brandConsumed[i + j] = true; });
+          fam.ids.forEach((id) => brandIds.add(id));
+          break;
+        }
+      }
+    }
     // 1) full manufacturer names ("arrow lock", "von duprin", "cal royal products") — longest first
     const names = [...new Set(index.map(e => normalize(e.manufacturerName)))]
       .filter(Boolean)
@@ -448,7 +475,7 @@ function semanticMatch(entry: IndexedProduct, sq: SemanticQuery): string[] | nul
  *  anchored brand; a brand + attributes query shows the brand first and other brands' matching products
  *  below (owner rule: other options appear only if they match the remaining words). */
 function semanticSearch(index: IndexedProduct[], filters: SearchFilters, limit: number): SearchResult[] {
-  const sq = parseSemanticQuery(filters.query, filters.synonyms ?? null, index);
+  const sq = parseSemanticQuery(filters.query, filters.synonyms ?? null, index, filters.familyBrands);
   const results: SearchResult[] = [];
   for (const entry of index) {
     const product = entry.product;

@@ -84,11 +84,43 @@ export interface UusAttributeEntry {
   cylinder_types?: string[];
 }
 export type UusAttributesFile = Record<string, Record<string, UusAttributeEntry>>;
+
+// ── Parent brands (brand-families.json) ──
+// A parent brand (e.g. Accentra) holds few or no series of its own; its catalog lives under the
+// brands it owns. Searching the parent name must lead to those member brands in Build and Find.
+export interface BrandFamilyMember {
+  manufacturerId: string;
+  name?: string;
+}
+export interface BrandFamilyNotCovered {
+  name: string;
+  note?: string;
+  verified?: boolean;
+}
+export interface BrandFamily {
+  id: string;
+  name: string;
+  aliases?: string[];
+  kind?: string;
+  description?: string;
+  ownManufacturerId?: string;
+  covered: BrandFamilyMember[];
+  notCovered?: BrandFamilyNotCovered[];
+  rosterVerified?: boolean;
+  rosterNote?: string;
+}
+export interface BrandFamiliesFile {
+  lastUpdated?: string;
+  note?: string;
+  families: BrandFamily[];
+}
+
 export interface DataCache {
   manufacturers: ManufacturerOption[];
   manufacturerFiles: Record<string, ManufacturerData>;
   crossReferences: CrossRefData | null;
   constraintTable: unknown; // ConstraintTable from src/utils/uus-constraints.ts (loaded lazily to avoid cycle)
+  brandFamilies: BrandFamiliesFile | null;
 }
 
 export interface FieldConfig {
