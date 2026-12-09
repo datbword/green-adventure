@@ -7,7 +7,20 @@ export interface Option {
   description?: string;
   hex?: string;
   backsetType?: string;
+  /** small badge rendered on the right of the row (e.g. "Deep · 58 series" / "Thin · 2 series") */
+  tag?: string;
+  /** badge tone: ok (green) or warn (amber) */
+  tagTone?: "ok" | "warn";
   [key: string]: unknown;
+}
+
+/** A parent brand (brand-families.json) surfaced inside the dropdown: searching the parent name lists
+ *  the brands it owns, so "Accentra" leads to Arrow / Adams Rite / Trimco instead of the 2-series stub. */
+export interface OptionFamily {
+  name: string;
+  aliases?: string[];
+  description?: string;
+  members: Option[];
 }
 
 function optionKey(opt: Option): string {
@@ -39,6 +52,8 @@ interface SearchableSelectProps {
   highlightEmpty?: boolean;
   /** Optional element to render next to the label (e.g. help button) */
   labelExtra?: React.ReactNode;
+  /** Parent brands whose member brands appear at the top of the list when the search text names them */
+  families?: OptionFamily[];
 }
 
 export function SearchableSelect({
@@ -52,6 +67,7 @@ export function SearchableSelect({
   showCode = true,
   highlightEmpty = false,
   labelExtra,
+  families,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -59,7 +75,7 @@ export function SearchableSelect({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const filtered = options.filter((opt) => {
+  const baseFiltered = options.filter((opt) => {
     const q = search.toLowerCase();
     return (
       opt.name.toLowerCase().includes(q) ||
@@ -67,6 +83,22 @@ export function SearchableSelect({
       (opt.description && opt.description.toLowerCase().includes(q))
     );
   });
+
+  // Parent brands named by the search text (min 3 chars) — rendered as a group at the top of the list.
+  const familyQuery = search.trim().toLowerCase();
+  const matchedFamilies =
+    families && familyQuery.length >= 3
+      ? families.filter((f) =>
+          [f.name, ...(f.aliases ?? [])].some(
+            (n) => n.toLowerCase().includes(familyQuery) || familyQuery.includes(n.toLowerCase()),
+          ),
+        )
+      : [];
+  // Members of a shown family group are rendered once inside that group, never twice in the flat list.
+  const familyMemberKeys = new Set(matchedFamilies.flatMap((f) => f.members.map(optionKey)));
+  const filtered = matchedFamilies.length
+    ? baseFiltered.filter((o) => !familyMemberKeys.has(optionKey(o)))
+    : baseFiltered;
 
   useEffect(() => {
     setActiveIndex(0);
@@ -227,6 +259,50 @@ export function SearchableSelect({
       )}
       {isOpen && !disabled && (
         <div ref={listRef} className="dropdown" role="listbox">
+          {matchedFamilies.map((fam) => (
+            <div key={`family-${fam.name}`}>
+              <div
+                className="px-4 py-1.5 text-xs font-semibold uppercase tracking-wider"
+                style={{ color: "var(--text-muted)", backgroundColor: "var(--bg-tertiary)" }}>
+                {fam.name} — parent brand
+              </div>
+              {fam.description && (
+                <div className="px-4 py-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                  {fam.description}
+                </div>
+              )}
+              {fam.members.map((opt) => (
+                <div
+                  key={`family-${fam.name}-${optionKey(opt)}`}
+                  role="option"
+                  aria-selected={false}
+                  className="option"
+                  onClick={() => handleSelect(opt)}>
+                  <div className="flex items-center gap-2">
+                    <div>
+                      <span className="font-medium">{formatOption(opt, displayKey)}</span>
+                      {opt.tag && (
+                        <span
+                          className="ml-1.5 rounded px-1.5 py-0.5 text-xs font-medium"
+                          style={{
+                            backgroundColor:
+                              opt.tagTone === "warn" ? "#fef3c7" : "color-mix(in srgb, var(--success) 15%, transparent)",
+                            color: opt.tagTone === "warn" ? "#92400e" : "var(--success)",
+                          }}>
+                          {opt.tag}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {opt.description && (
+                    <div className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                      {opt.description}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
           {filtered.length === 0 ? (
             <div className="px-4 py-3 text-sm" style={{ color: "var(--text-muted)" }}>
               No matches found
@@ -287,6 +363,17 @@ export function SearchableSelect({
                               )}
                               <div>
                                 <span className="font-medium">{format}</span>
+                                {opt.tag && (
+                                  <span
+                                    className="ml-1.5 rounded px-1.5 py-0.5 text-xs font-medium"
+                                    style={{
+                                      backgroundColor:
+                                        opt.tagTone === "warn" ? "#fef3c7" : "color-mix(in srgb, var(--success) 15%, transparent)",
+                                      color: opt.tagTone === "warn" ? "#92400e" : "var(--success)",
+                                    }}>
+                                    {opt.tag}
+                                  </span>
+                                )}
                               </div>
                             </div>
                             {opt.description && (
@@ -323,6 +410,17 @@ export function SearchableSelect({
                         )}
                         <div>
                           <span className="font-medium">{format}</span>
+                          {opt.tag && (
+                            <span
+                              className="ml-1.5 rounded px-1.5 py-0.5 text-xs font-medium"
+                              style={{
+                                backgroundColor:
+                                  opt.tagTone === "warn" ? "#fef3c7" : "color-mix(in srgb, var(--success) 15%, transparent)",
+                                color: opt.tagTone === "warn" ? "#92400e" : "var(--success)",
+                              }}>
+                              {opt.tag}
+                            </span>
+                          )}
                         </div>
                       </div>
                       {opt.description && (

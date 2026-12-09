@@ -16,7 +16,7 @@ import type { ConversionResult } from "~/utils/option-converter";
 import { useVisualMode } from "~/hooks/useVisualMode";
 import { useAuth } from "~/hooks/useAuth";
 import { I18nProvider, useI18n } from "~/i18n/context";
-import type { ManufacturerData, ManufacturerOption, ProductSeries, SeriesOption, Selection, DataCache, CrossRefFamily, KeyBlank } from "~/types";
+import type { ManufacturerData, ManufacturerOption, ProductSeries, SeriesOption, Selection, DataCache, CrossRefFamily, KeyBlank, BrandFamiliesFile } from "~/types";
 import { CrossReferences } from "~/components/CrossReferences";
 import { buildSearchIndex, searchProducts, getFilterOptions, type SearchFilters, type SearchResult } from "~/utils/product-search";
 import { UUS_CATEGORIES, UUS_GRADES, UUS_FUNCTIONS, UUS_DESIGN_STYLES, UUS_CYLINDER_TYPES, type UusSynonymsFile } from "~/utils/uus";
@@ -42,6 +42,7 @@ const loadAllData = createServerFn({ method: "GET" }).handler(async (): Promise<
     "handings.json", "backsets.json", "cross-references.json",
     "manufacturers.json", "part-formats.json", "key-blanks.json", "ilco-directory.json",
     "uus-attributes.json", "uus-dictionary.json", "uus-synonyms.json", "constraint-table.json",
+    "brand-families.json",
   ]);
   // Load all JSON files that aren't non-manufacturer files
   // Each manufacturer file contains a ManufacturerData object with a `manufacturer` field
@@ -80,7 +81,17 @@ const loadAllData = createServerFn({ method: "GET" }).handler(async (): Promise<
     }
   }
 
-  return { manufacturers, manufacturerFiles, crossReferences, constraintTable };
+  // Parent brands (brand-families.json): a parent name ("Accentra") must lead to the brands it owns.
+  let brandFamilies: BrandFamiliesFile | null = null;
+  if (allFiles.includes("brand-families.json")) {
+    try {
+      brandFamilies = await loadJson<BrandFamiliesFile>(`${base}/brand-families.json`);
+    } catch {
+      brandFamilies = null;
+    }
+  }
+
+  return { manufacturers, manufacturerFiles, crossReferences, constraintTable, brandFamilies };
 });
 
 export const Route = createFileRoute("/")({
@@ -555,6 +566,73 @@ function Home() {
   // Search index for Find tab
   const searchIndex = useMemo(() => buildSearchIndex(data.manufacturerFiles), [data.manufacturerFiles]);
   const filterOptions = useMemo(() => getFilterOptions(searchIndex), [searchIndex]);
+
+  // Parent-brand expansion (brand-families.json): "accentra" resolves to accentra + the brands it owns.
+  const familyBrandIds = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const fam of data.brandFamilies?.families ?? []) {
+      const ids = [...new Set([
+        ...(fam.ownManufacturerId ? [fam.ownManufacturerId] : []),
+        ...fam.covered.map((c) => c.manufacturerId),
+      ])];
+      for (const alias of [fam.name, ...(fam.aliases ?? [])]) map[alias.toLowerCase()] = ids;
+    }
+    return map;
+  }, [data.brandFamilies]);
+
+  // Families named in the Find query — drives the "parent brand" explainer under the search bar.
+  const findFamilies = useMemo(() => {
+    const q = ` ${findQuery.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()} `;
+    if (q.trim().length < 3) return [];
+    return (data.brandFamilies?.families ?? []).filter((f) =>
+      [f.name, ...(f.aliases ?? [])].some((n) => q.includes(` ${n.toLowerCase()} `)),
+    );
+  }, [data.brandFamilies, findQuery]);
+
+  // Build brand list: every brand is badged deep/thin by series count so 2-series stub brands stop
+  // looking complete next to Arrow's 58 series. Thin = fewer than DEEP_MIN_SERIES series in this catalog.
+  const DEEP_MIN_SERIES = 6;
+  const buildBrandOptions = useMemo(
+    () =>
+      data.manufacturers.map((m) => {
+        const count = data.manufacturerFiles[m.id]?.products.length ?? 0;
+        const deep = count >= DEEP_MIN_SERIES;
+        const family = (data.brandFamilies?.families ?? []).find(
+          (f) => f.ownManufacturerId === m.id || f.covered.some((c) => c.manufacturerId === m.id),
+        );
+        const familyNote = family
+          ? family.ownManufacturerId === m.id
+            ? ` · ${family.name} parent brand — see ${family.covered.map((c) => c.name ?? c.manufacturerId).join(", ")}`
+            : ` · part of ${family.name}`
+          : "";
+        return {
+          ...m,
+          seriesCount: count,
+          tag: deep ? `Deep · ${count} series` : `Thin · ${count} series`,
+          tagTone: deep ? ("ok" as const) : ("warn" as const),
+          description: deep
+            ? `Deep catalog — ${count} series.${familyNote}`
+            : `Thin catalog — only ${count} series covered, so many options are missing.${familyNote}`,
+        };
+      }),
+    [data.manufacturers, data.manufacturerFiles, data.brandFamilies],
+  );
+
+  // Parent brands for the Build brand dropdown: searching the parent name lists its member brands.
+  const buildBrandFamilies = useMemo(
+    () =>
+      (data.brandFamilies?.families ?? [])
+        .map((f) => ({
+          name: f.name,
+          aliases: f.aliases,
+          description: f.description,
+          members: f.covered
+            .map((c) => buildBrandOptions.find((o) => o.id === c.manufacturerId))
+            .filter((o): o is (typeof buildBrandOptions)[number] => !!o),
+        }))
+        .filter((f) => f.members.length > 0),
+    [data.brandFamilies, buildBrandOptions],
+  );
   const uusCandidates = useMemo(() => findUusCandidates(data.manufacturerFiles, uusSel), [data.manufacturerFiles, uusSel]);
 
   // Find search (owner directive 2026-08-13): unified brand-anchored progressive search. Every query
@@ -568,9 +646,10 @@ function Home() {
       commercial: findCommercial,
       synonyms: synonymsData,
       semantic: true,
+      familyBrands: familyBrandIds,
     };
     return searchProducts(searchIndex, filters, 40);
-  }, [searchIndex, findQuery, findCategory, findGrade, findCommercial, synonymsData]);
+  }, [searchIndex, findQuery, findCategory, findGrade, findCommercial, synonymsData, familyBrandIds]);
 
   // Copy-to-clipboard button
   function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -1171,6 +1250,44 @@ function Home() {
             </div>
           </div>
 
+          {/* Parent brand explainer — searching a parent brand leads to the brands it owns */}
+          {findFamilies.map((fam) => (
+            <div
+              key={`family-${fam.id}`}
+              className="rounded-lg p-3"
+              style={{
+                backgroundColor: "color-mix(in srgb, var(--accent) 8%, transparent)",
+                border: "1px solid color-mix(in srgb, var(--accent) 22%, transparent)",
+              }}>
+              <p className="text-xs font-medium" style={{ color: "var(--text-primary)" }}>
+                🏷️ {fam.name} is a parent brand — these results include the brands it owns:
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {fam.covered.map((c) => (
+                  <button
+                    key={`family-${fam.id}-${c.manufacturerId}`}
+                    onClick={() => setFindQuery(c.name ?? c.manufacturerId)}
+                    className="rounded-full px-2.5 py-1 text-xs font-medium"
+                    style={{
+                      backgroundColor: "var(--bg-primary)",
+                      color: "var(--accent)",
+                      border: "1px solid color-mix(in srgb, var(--accent) 25%, transparent)",
+                      cursor: "pointer",
+                      minHeight: "28px",
+                    }}>
+                    {c.name ?? c.manufacturerId}
+                  </button>
+                ))}
+              </div>
+              {(fam.notCovered?.length ?? 0) > 0 && (
+                <p className="mt-1.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                  Not covered yet: {fam.notCovered!.map((n) => n.name).join(", ")}
+                  {fam.rosterVerified === false ? " (roster needs confirming)" : ""}
+                </p>
+              )}
+            </div>
+          ))}
+
           {/* Filter chips */}
           <div className="flex flex-wrap gap-2">
             {/* Category filter */}
@@ -1516,7 +1633,8 @@ function Home() {
           <div className="mb-4">
         <SearchableSelect
           label="Brand"
-          options={data.manufacturers}
+          options={buildBrandOptions}
+          families={buildBrandFamilies}
           value={selection.manufacturerId ? { id: selection.manufacturerId, name: selection.manufacturerName ?? "" } : null}
           onChange={(opt) => updateSelection("manufacturerId", opt?.id ?? null)}
           placeholder="Select manufacturer..."
